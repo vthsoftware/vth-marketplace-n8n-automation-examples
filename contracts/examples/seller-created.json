@@ -1,0 +1,17 @@
+{
+  "event_id": "evt_seller_001",
+  "event_type": "seller.created",
+  "occurred_at": "2026-07-12T18:30:00Z",
+  "schema_version": "1.0",
+  "source": "marketplace-backend",
+  "tenant_id": "seller_123",
+  "correlation_id": "corr_seller_001",
+  "data": {
+    "seller_id": "seller_123",
+    "seller_status": "ACTIVE",
+    "onboarding_stage": "PROFILE",
+    "missing_requirements": [
+      "catalog_setup"
+    ]
+  }
+}

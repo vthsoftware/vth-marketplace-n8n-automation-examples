@@ -1,0 +1,22 @@
+{
+  "event_id": "evt_payment_001",
+  "event_type": "payment.approved",
+  "occurred_at": "2026-07-12T18:30:00Z",
+  "schema_version": "1.0",
+  "source": "marketplace-backend",
+  "tenant_id": "seller_123",
+  "correlation_id": "corr_order_001",
+  "data": {
+    "order_id": "order_456",
+    "suborder_id": "suborder_789",
+    "payment_id": "payment_321",
+    "buyer_contact": {
+      "channel": "email",
+      "address": "comprador@correo.test"
+    },
+    "seller_contact": {
+      "channel": "email",
+      "address": "vendedor@correo.test"
+    }
+  }
+}

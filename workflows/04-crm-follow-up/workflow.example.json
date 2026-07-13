@@ -1,0 +1,267 @@
+{
+  "name": "Marketplace | WF-04 | CRM Follow-up",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "dea33772-7100-4478-b7d9-4bb906c30a7d",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -820,
+        0
+      ],
+      "notes": "Horario de referencia. Ajustar zona horaria y cadencia antes de activar.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.CRM_API_BASE_URL + '/follow-ups/due' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "2581ee24-8279-4987-bc45-2869af8fffaf",
+      "name": "Fetch CRM Follow-ups",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -580,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = Array.isArray($json.items) ? $json.items : [];\nreturn items.filter((item) => item.next_action_at && new Date(item.next_action_at) <= new Date()).map((item) => ({ json: item }));"
+      },
+      "id": "25228bc5-9943-466e-a503-c1ea6494ca3e",
+      "name": "Select Due Actions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -340,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CRM_API_BASE_URL + '/activities/upsert' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Select Due Actions').item.json.correlation_id || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ lead_id: $('Select Due Actions').item.json.lead_id, stage: $('Select Due Actions').item.json.stage, priority: $('Select Due Actions').item.json.priority, reason: 'FOLLOW_UP_DUE', correlation_id: $('Select Due Actions').item.json.correlation_id }) }}"
+      },
+      "id": "4246024c-e0c1-47a1-9de6-41a90db8bbb3",
+      "name": "Create Follow-up Activity",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const followUp = $('Select Due Actions').item.json;\nconst activity_result = $json;\nconst priority = String(followUp.priority ?? 'normal').toLowerCase();\nreturn [{ json: {\n  follow_up: followUp,\n  activity_result,\n  notification_decision: ['high', 'critical'].includes(priority) ? 'notify' : 'skip'\n} }];"
+      },
+      "id": "bf9e0857-2ded-4eb2-aab4-8381c41264d8",
+      "name": "Restore Follow-up Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        80,
+        0
+      ],
+      "notes": "Conserva el follow-up original después de la respuesta HTTP de creación de actividad.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "82e4fe9f-ead4-430d-b9e2-2127aa6e2a1e",
+              "leftValue": "={{ $json.notification_decision }}",
+              "rightValue": "notify",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "808ae5cd-11fc-4f6c-8c2d-879b89327092",
+      "name": "Is High-priority Follow-up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        320,
+        0
+      ],
+      "notes": "Solo las prioridades high o critical disparan una alerta adicional.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ALERTING_API_BASE_URL + '/alerts' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Restore Follow-up Context').item.json.follow_up.correlation_id || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'CRM_FOLLOW_UP_DUE', priority: $('Restore Follow-up Context').item.json.follow_up.priority, resource_id: $('Restore Follow-up Context').item.json.follow_up.lead_id, correlation_id: $('Restore Follow-up Context').item.json.follow_up.correlation_id }) }}"
+      },
+      "id": "6d398197-5b96-4661-9ebb-ab6b9d377a2f",
+      "name": "Notify High-priority Follow-up",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        560,
+        -120
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily Schedule": {
+      "main": [
+        [
+          {
+            "node": "Fetch CRM Follow-ups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CRM Follow-ups": {
+      "main": [
+        [
+          {
+            "node": "Select Due Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Due Actions": {
+      "main": [
+        [
+          {
+            "node": "Create Follow-up Activity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Follow-up Activity": {
+      "main": [
+        [
+          {
+            "node": "Restore Follow-up Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Follow-up Context": {
+      "main": [
+        [
+          {
+            "node": "Is High-priority Follow-up?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is High-priority Follow-up?": {
+      "main": [
+        [
+          {
+            "node": "Notify High-priority Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "57be3043-fa4d-4fad-9c47-6ac6217e2a28",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "description": "Revisa actividades vencidas del CRM y crea seguimiento operativo sin convertir el CRM en fuente de verdad del negocio."
+}

@@ -1,0 +1,351 @@
+{
+  "name": "Marketplace | WF-03 | Order Lifecycle Notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketplace-public/order-lifecycle-notifications/v1",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e20eac58-e66f-4c87-8fad-e5c0c872ff08",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -900,
+        0
+      ],
+      "notes": "Entrada pública sanitizada. Configurar autenticidad antes de activar.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\nconst required = ['event_id', 'event_type', 'occurred_at', 'schema_version', 'source', 'correlation_id', 'data'];\nconst missing = required.filter((key) => body[key] === undefined || body[key] === null);\nif (missing.length) {\n  throw new Error(`Invalid event envelope. Missing: ${missing.join(', ')}`);\n}\nif (body.schema_version !== '1.0') {\n  throw new Error(`Unsupported schema_version: ${body.schema_version}`);\n}\nreturn [{ json: { ...body, received_at: new Date().toISOString() } }];"
+      },
+      "id": "90188dd9-734b-42ae-9779-8e9b82945626",
+      "name": "Validate Event Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ],
+      "notes": "Valida envelope y schema_version. La autenticidad debe verificarse mediante el mecanismo elegido para el entorno.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/idempotency/check-and-lock' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $json.correlation_id || $json.event?.correlation_id || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $json.event_id, correlation_id: $json.correlation_id }) }}"
+      },
+      "id": "6c92377f-cf63-477d-9e8d-3a40a49f9a3a",
+      "name": "Idempotency Guard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -440,
+        0
+      ],
+      "notes": "Contrato conceptual para persistencia durable de idempotencia.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const guard = $json;\nconst event = $('Validate Event Envelope').item.json;\nif (typeof guard.acquired !== 'boolean') {\n  throw new Error('Idempotency gateway must return boolean field: acquired');\n}\nreturn [{ json: {\n  event,\n  guard,\n  decision: guard.acquired ? 'process' : 'duplicate'\n} }];"
+      },
+      "id": "28a87b9b-8857-43af-be0a-3deb059f3758",
+      "name": "Evaluate Idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        0
+      ],
+      "notes": "Restaura el contexto del evento y convierte la respuesta del gateway en una decisión explícita.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "a31e33d7-c5bc-44ee-8efa-1944c9b12c11",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "process",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cc3b317d-29e2-41b9-86af-cba6c8ca055b",
+      "name": "Is New Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        60,
+        0
+      ],
+      "notes": "True: procesa. False: responde como duplicado seguro sin repetir efectos externos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $('Validate Event Envelope').item.json;\nconst allowed = ['order.created', 'payment.approved', 'order.shipped', 'order.delivered'];\nif (!allowed.includes(event.event_type)) throw new Error(`Unsupported event_type: ${event.event_type}`);\nconst d = event.data;\nif (!d.order_id) throw new Error('order_id is required');\nconst templateByEvent = {\n  'order.created': 'order-created',\n  'payment.approved': 'payment-approved',\n  'order.shipped': 'order-shipped',\n  'order.delivered': 'order-delivered'\n};\nreturn [{ json: {\n  event,\n  notification: {\n    template: templateByEvent[event.event_type],\n    order_id: d.order_id,\n    suborder_id: d.suborder_id ?? null,\n    buyer_contact: d.buyer_contact ?? null,\n    seller_contact: d.seller_contact ?? null\n  }\n} }];"
+      },
+      "id": "8e895dab-2d19-4a14-a17b-bac5c413b193",
+      "name": "Build Notification Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NOTIFICATION_API_BASE_URL + '/messages/batch' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Build Notification Context').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_id: $('Build Notification Context').item.json.event.event_id, event_type: $('Build Notification Context').item.json.event.event_type, notification: $('Build Notification Context').item.json.notification, correlation_id: $('Build Notification Context').item.json.event.correlation_id }) }}"
+      },
+      "id": "d588d6ab-2bc7-4e3f-a3f5-477a7aa72d72",
+      "name": "Dispatch Lifecycle Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ],
+      "notes": "Este nodo solo notifica. No aprueba pagos ni cambia pedidos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/audit' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Event Envelope').item.json.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id, result: 'success', finished_at: $now }) }}"
+      },
+      "id": "b4397e59-a2db-4bde-947a-460f89f4b340",
+      "name": "Audit Execution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "notes": "Registrar sin secretos ni payloads sensibles completos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: false, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "f756b335-dbbd-4b3d-b387-e8366d84b5c7",
+      "name": "Respond Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1020,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: true, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "bcb88de6-1149-4349-ba0e-16daad774fdd",
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        300,
+        240
+      ],
+      "notes": "Respuesta segura para un event_id ya adquirido o procesado.",
+      "notesInFlow": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Event Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Event Envelope": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Guard": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Idempotency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Idempotency": {
+      "main": [
+        [
+          {
+            "node": "Is New Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Event?": {
+      "main": [
+        [
+          {
+            "node": "Build Notification Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Notification Context": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Lifecycle Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Lifecycle Notification": {
+      "main": [
+        [
+          {
+            "node": "Audit Execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Execution": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "b2dca5e6-d1b6-4ff8-b0d3-f54d7f95f6e3",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "description": "Envía comunicaciones derivadas de estados autoritativos de pedido y pago ya confirmados por backend."
+}

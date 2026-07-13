@@ -1,0 +1,13 @@
+{
+  "event_id": "evt_report_001",
+  "event_type": "report.digest.requested",
+  "occurred_at": "2026-07-12T08:00:00Z",
+  "schema_version": "1.0",
+  "source": "automation-scheduler",
+  "tenant_id": null,
+  "correlation_id": "corr_report_001",
+  "data": {
+    "period_start": "2026-07-11T00:00:00Z",
+    "period_end": "2026-07-12T00:00:00Z"
+  }
+}

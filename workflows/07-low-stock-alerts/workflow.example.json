@@ -1,0 +1,528 @@
+{
+  "name": "Marketplace | WF-07 | Low Stock Alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketplace-public/low-stock-alerts/v1",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "722eb7bd-7ef0-43a5-bc87-728349751041",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -900,
+        0
+      ],
+      "notes": "Entrada pública sanitizada. Configurar autenticidad antes de activar.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\nconst required = ['event_id', 'event_type', 'occurred_at', 'schema_version', 'source', 'correlation_id', 'data'];\nconst missing = required.filter((key) => body[key] === undefined || body[key] === null);\nif (missing.length) {\n  throw new Error(`Invalid event envelope. Missing: ${missing.join(', ')}`);\n}\nif (body.schema_version !== '1.0') {\n  throw new Error(`Unsupported schema_version: ${body.schema_version}`);\n}\nreturn [{ json: { ...body, received_at: new Date().toISOString() } }];"
+      },
+      "id": "b66a2f2c-d26c-439b-8bda-88e50abc272f",
+      "name": "Validate Event Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ],
+      "notes": "Valida envelope y schema_version. La autenticidad debe verificarse mediante el mecanismo elegido para el entorno.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/idempotency/check-and-lock' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $json.correlation_id || $json.event?.correlation_id || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $json.event_id, correlation_id: $json.correlation_id }) }}"
+      },
+      "id": "9bc8cef5-285a-4b87-8529-3d6559e95792",
+      "name": "Idempotency Guard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -440,
+        0
+      ],
+      "notes": "Contrato conceptual para persistencia durable de idempotencia.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const guard = $json;\nconst event = $('Validate Event Envelope').item.json;\nif (typeof guard.acquired !== 'boolean') throw new Error('Idempotency gateway must return boolean field: acquired');\nreturn [{ json: { event, guard, decision: guard.acquired ? 'process' : 'duplicate' } }];"
+      },
+      "id": "f0ad1ef4-0358-4db5-a369-52f936e4633d",
+      "name": "Evaluate Idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "4b6c0afb-690f-408e-adde-4aecb86913b8",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "process",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "35c81b5b-a774-447e-b3ab-4d0e8ed788ee",
+      "name": "Is New Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        60,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $('Validate Event Envelope').item.json;\nconst d = event.data;\nfor (const key of ['seller_id', 'product_id', 'available', 'threshold']) {\n  if (d[key] === undefined || d[key] === null) throw new Error(`Missing ${key}`);\n}\nif (Number(d.available) >= Number(d.threshold)) throw new Error('Event does not represent low stock');\nreturn [{ json: {\n  event,\n  inventory: d,\n  cooldown_key: `${d.seller_id}:${d.product_id}:${d.variant_id ?? 'base'}:${d.location_id ?? 'all'}`\n} }];"
+      },
+      "id": "f47f43db-4a2a-4403-84e9-d7cbd95b7ff5",
+      "name": "Validate Inventory Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/cooldown/check-and-lock' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Inventory Alert').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ fingerprint: $('Validate Inventory Alert').item.json.cooldown_key, event_id: $('Validate Inventory Alert').item.json.event.event_id, correlation_id: $('Validate Inventory Alert').item.json.event.correlation_id, type: 'LOW_STOCK' }) }}"
+      },
+      "id": "1b9eb24c-084f-4847-9fd5-2a5586123ccf",
+      "name": "Low-stock Cooldown Guard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const guard = $json;\nconst context = $('Validate Inventory Alert').item.json;\nif (typeof guard.acquired !== 'boolean') throw new Error('Cooldown gateway must return boolean field: acquired');\nreturn [{ json: { ...context, cooldown: guard, decision: guard.acquired ? 'notify' : 'suppress' } }];"
+      },
+      "id": "305457dc-c9e2-4b64-add1-ed8bc74b702b",
+      "name": "Evaluate Cooldown",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "98d41947-c424-4676-adab-df88a1a93bd5",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "notify",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7fc06f9d-c6d2-47c6-b96f-72834a026bf4",
+      "name": "Is Cooldown Acquired?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1020,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NOTIFICATION_API_BASE_URL + '/messages' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Inventory Alert').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ template: 'low-stock', seller_id: $('Validate Inventory Alert').item.json.inventory.seller_id, product_id: $('Validate Inventory Alert').item.json.inventory.product_id, variant_id: $('Validate Inventory Alert').item.json.inventory.variant_id, location_id: $('Validate Inventory Alert').item.json.inventory.location_id, available: $('Validate Inventory Alert').item.json.inventory.available, threshold: $('Validate Inventory Alert').item.json.inventory.threshold, correlation_id: $('Validate Inventory Alert').item.json.event.correlation_id }) }}"
+      },
+      "id": "505b0e8d-fc9a-4354-8311-58e30f707bf1",
+      "name": "Notify Seller",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        -80
+      ],
+      "notes": "Solo notifica. No ajusta, reserva ni libera stock.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/audit' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Event Envelope').item.json.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id, result: 'success', finished_at: $now }) }}"
+      },
+      "id": "50a547c5-cfc6-4322-b561-6902d3447c09",
+      "name": "Audit Execution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        -80
+      ],
+      "notes": "Registrar sin secretos ni payloads sensibles completos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: false, suppressed: false, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "475d7780-7c5f-4d3e-a87a-d1207f30676b",
+      "name": "Respond Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1740,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: true, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "63ad42dc-b9d2-4b60-91d5-8588e78166ae",
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        300,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/audit' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Event Envelope').item.json.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id, result: 'suppressed', reason: 'cooldown', finished_at: $now }) }}"
+      },
+      "id": "d10c1dcc-8210-474e-b3bd-c46b8fea542a",
+      "name": "Audit Cooldown Suppression",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        240
+      ],
+      "notes": "Registrar sin secretos ni payloads sensibles completos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: false, suppressed: true, reason: 'cooldown', workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "490b0fa6-9786-4426-b6a7-472af60d8cf2",
+      "name": "Respond Suppressed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1500,
+        240
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Event Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Event Envelope": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Guard": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Idempotency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Idempotency": {
+      "main": [
+        [
+          {
+            "node": "Is New Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Event?": {
+      "main": [
+        [
+          {
+            "node": "Validate Inventory Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Inventory Alert": {
+      "main": [
+        [
+          {
+            "node": "Low-stock Cooldown Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Low-stock Cooldown Guard": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Cooldown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Cooldown": {
+      "main": [
+        [
+          {
+            "node": "Is Cooldown Acquired?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Cooldown Acquired?": {
+      "main": [
+        [
+          {
+            "node": "Notify Seller",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Audit Cooldown Suppression",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Seller": {
+      "main": [
+        [
+          {
+            "node": "Audit Execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Execution": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Cooldown Suppression": {
+      "main": [
+        [
+          {
+            "node": "Respond Suppressed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "068e74be-2856-4162-8c11-4c4b20331eed",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "description": "Avisa disponibilidad baja manteniendo toda modificación y consistencia de inventario en backend."
+}

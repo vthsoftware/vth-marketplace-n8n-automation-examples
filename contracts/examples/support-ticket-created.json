@@ -1,0 +1,19 @@
+{
+  "event_id": "evt_support_001",
+  "event_type": "support.ticket.created",
+  "occurred_at": "2026-07-12T18:30:00Z",
+  "schema_version": "1.0",
+  "source": "marketplace-backend",
+  "tenant_id": "seller_123",
+  "correlation_id": "corr_support_001",
+  "data": {
+    "ticket_id": "ticket_123",
+    "actor_type": "buyer",
+    "actor_id": "buyer_456",
+    "category": "ORDER",
+    "order_id": "order_789",
+    "summary": "Consulta sobre estado de entrega",
+    "severity": "medium",
+    "attachments": []
+  }
+}

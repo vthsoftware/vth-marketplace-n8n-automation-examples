@@ -1,0 +1,393 @@
+{
+  "name": "Marketplace | WF-01 | Seller Lead Capture",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketplace-public/seller-lead-capture/v1",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e40ea258-6310-4b0c-a8e3-7d7a9133e429",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -900,
+        0
+      ],
+      "notes": "Entrada pública sanitizada. Configurar autenticidad antes de activar.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\nconst required = ['event_id', 'event_type', 'occurred_at', 'schema_version', 'source', 'correlation_id', 'data'];\nconst missing = required.filter((key) => body[key] === undefined || body[key] === null);\nif (missing.length) {\n  throw new Error(`Invalid event envelope. Missing: ${missing.join(', ')}`);\n}\nif (body.schema_version !== '1.0') {\n  throw new Error(`Unsupported schema_version: ${body.schema_version}`);\n}\nreturn [{ json: { ...body, received_at: new Date().toISOString() } }];"
+      },
+      "id": "91e27c6a-f466-43c5-bb76-727ae57fd213",
+      "name": "Validate Event Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ],
+      "notes": "Valida envelope y schema_version. La autenticidad debe verificarse mediante el mecanismo elegido para el entorno.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/idempotency/check-and-lock' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $json.correlation_id || $json.event?.correlation_id || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $json.event_id, correlation_id: $json.correlation_id }) }}"
+      },
+      "id": "6b1f5372-4464-4cd8-acbf-0143a4a12128",
+      "name": "Idempotency Guard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -440,
+        0
+      ],
+      "notes": "Contrato conceptual para persistencia durable de idempotencia.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const guard = $json;\nconst event = $('Validate Event Envelope').item.json;\nif (typeof guard.acquired !== 'boolean') {\n  throw new Error('Idempotency gateway must return boolean field: acquired');\n}\nreturn [{ json: {\n  event,\n  guard,\n  decision: guard.acquired ? 'process' : 'duplicate'\n} }];"
+      },
+      "id": "b2e5cb21-51ce-4448-9572-209a2978ab2b",
+      "name": "Evaluate Idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        0
+      ],
+      "notes": "Restaura el contexto del evento y convierte la respuesta del gateway en una decisión explícita.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "ec76e3d8-3b8f-480c-bb4b-5e7cc73002d7",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "process",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "46891835-2909-400f-a1e2-ba0cf35348b1",
+      "name": "Is New Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        60,
+        0
+      ],
+      "notes": "True: procesa. False: responde como duplicado seguro sin repetir efectos externos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $('Validate Event Envelope').item.json;\nconst d = event.data;\nif (!d.email || !d.commerce_name || d.consent !== true) {\n  throw new Error('Required seller lead fields or consent missing');\n}\nconst flags = d.interest_flags ?? {};\nconst score = [flags.marketplace, flags.mini_ecommerce, flags.pos].filter(Boolean).length * 20\n  + (d.main_pain ? 20 : 0)\n  + (d.category ? 10 : 0);\nreturn [{ json: {\n  event,\n  lead: {\n    ...d,\n    email: d.email.trim().toLowerCase(),\n    score,\n    priority: score >= 60 ? 'high' : score >= 30 ? 'medium' : 'low'\n  }\n} }];"
+      },
+      "id": "c1f76233-2e0e-4d14-9259-ff67018afb03",
+      "name": "Normalize and Score Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CRM_API_BASE_URL + '/leads/upsert' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Normalize and Score Lead').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_id: $('Normalize and Score Lead').item.json.event.event_id, lead: $('Normalize and Score Lead').item.json.lead, correlation_id: $('Normalize and Score Lead').item.json.event.correlation_id }) }}"
+      },
+      "id": "0844fa2c-9d6e-4017-963b-779cec5626a7",
+      "name": "CRM Upsert Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NOTIFICATION_API_BASE_URL + '/messages' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Normalize and Score Lead').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ template: 'seller-lead-received', recipient: $('Normalize and Score Lead').item.json.lead.email, correlation_id: $('Normalize and Score Lead').item.json.event.correlation_id }) }}"
+      },
+      "id": "5d50796b-1584-43c5-b7d3-01916acf683c",
+      "name": "Send Lead Confirmation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/audit' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Event Envelope').item.json.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id, result: 'success', finished_at: $now }) }}"
+      },
+      "id": "29824e6d-2454-43ef-85c8-718cb0492d0e",
+      "name": "Audit Execution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        0
+      ],
+      "notes": "Registrar sin secretos ni payloads sensibles completos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: false, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "6fdad13b-5165-4789-b2cd-0e1d3d8c6ac4",
+      "name": "Respond Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: true, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "15e8953e-fcb8-4a74-a94f-630b6eaa15af",
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        300,
+        240
+      ],
+      "notes": "Respuesta segura para un event_id ya adquirido o procesado.",
+      "notesInFlow": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Event Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Event Envelope": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Guard": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Idempotency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Idempotency": {
+      "main": [
+        [
+          {
+            "node": "Is New Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Event?": {
+      "main": [
+        [
+          {
+            "node": "Normalize and Score Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize and Score Lead": {
+      "main": [
+        [
+          {
+            "node": "CRM Upsert Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Upsert Lead": {
+      "main": [
+        [
+          {
+            "node": "Send Lead Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Lead Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Audit Execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Execution": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "eaf0f9d3-5e80-4e56-aa32-4e4ab3855492",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "description": "Captura, normaliza, califica y registra interesados en vender sin activar vendedores ni modificar el core."
+}

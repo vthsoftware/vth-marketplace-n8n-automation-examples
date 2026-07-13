@@ -1,0 +1,23 @@
+{
+  "event_id": "evt_lead_001",
+  "event_type": "seller.lead.submitted",
+  "occurred_at": "2026-07-12T18:30:00Z",
+  "schema_version": "1.0",
+  "source": "seller-interest-form",
+  "correlation_id": "corr_lead_001",
+  "tenant_id": null,
+  "data": {
+    "email": "persona@correo.test",
+    "commerce_name": "Comercio Norte",
+    "category": "apparel",
+    "city": "San Miguel de Tucumán",
+    "province": "Tucumán",
+    "main_pain": "stock y ventas desconectados",
+    "interest_flags": {
+      "marketplace": true,
+      "mini_ecommerce": true,
+      "pos": true
+    },
+    "consent": true
+  }
+}

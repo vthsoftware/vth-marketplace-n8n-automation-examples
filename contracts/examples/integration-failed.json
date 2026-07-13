@@ -1,0 +1,17 @@
+{
+  "event_id": "evt_alert_001",
+  "event_type": "integration.failed",
+  "occurred_at": "2026-07-12T18:30:00Z",
+  "schema_version": "1.0",
+  "source": "integration-gateway",
+  "tenant_id": null,
+  "correlation_id": "corr_alert_001",
+  "data": {
+    "alert_type": "WEBHOOK_DELIVERY",
+    "severity": "high",
+    "resource_id": "delivery_123",
+    "fingerprint": "webhook-delivery-high-service-a",
+    "first_seen_at": "2026-07-12T18:25:00Z",
+    "occurrences": 4
+  }
+}

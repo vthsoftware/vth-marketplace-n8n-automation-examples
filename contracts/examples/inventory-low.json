@@ -1,0 +1,18 @@
+{
+  "event_id": "evt_inventory_001",
+  "event_type": "inventory.low",
+  "occurred_at": "2026-07-12T18:30:00Z",
+  "schema_version": "1.0",
+  "source": "marketplace-backend",
+  "tenant_id": "seller_123",
+  "correlation_id": "corr_inventory_001",
+  "data": {
+    "inventory_event_id": "inv_evt_001",
+    "seller_id": "seller_123",
+    "product_id": "product_456",
+    "variant_id": "variant_789",
+    "location_id": "location_001",
+    "available": 3,
+    "threshold": 5
+  }
+}

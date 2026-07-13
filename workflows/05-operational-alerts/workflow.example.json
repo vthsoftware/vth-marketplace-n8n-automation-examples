@@ -1,0 +1,526 @@
+{
+  "name": "Marketplace | WF-05 | Operational Alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketplace-public/operational-alerts/v1",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "0c7baa7e-2a13-4ede-9716-393654dba732",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -900,
+        0
+      ],
+      "notes": "Entrada pública sanitizada. Configurar autenticidad antes de activar.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\nconst required = ['event_id', 'event_type', 'occurred_at', 'schema_version', 'source', 'correlation_id', 'data'];\nconst missing = required.filter((key) => body[key] === undefined || body[key] === null);\nif (missing.length) {\n  throw new Error(`Invalid event envelope. Missing: ${missing.join(', ')}`);\n}\nif (body.schema_version !== '1.0') {\n  throw new Error(`Unsupported schema_version: ${body.schema_version}`);\n}\nreturn [{ json: { ...body, received_at: new Date().toISOString() } }];"
+      },
+      "id": "26573ca4-0506-4eef-942b-95c96419105b",
+      "name": "Validate Event Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ],
+      "notes": "Valida envelope y schema_version. La autenticidad debe verificarse mediante el mecanismo elegido para el entorno.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/idempotency/check-and-lock' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $json.correlation_id || $json.event?.correlation_id || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $json.event_id, correlation_id: $json.correlation_id }) }}"
+      },
+      "id": "b0afebf2-31e2-464f-a847-4c092e766bf3",
+      "name": "Idempotency Guard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -440,
+        0
+      ],
+      "notes": "Contrato conceptual para persistencia durable de idempotencia.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const guard = $json;\nconst event = $('Validate Event Envelope').item.json;\nif (typeof guard.acquired !== 'boolean') throw new Error('Idempotency gateway must return boolean field: acquired');\nreturn [{ json: { event, guard, decision: guard.acquired ? 'process' : 'duplicate' } }];"
+      },
+      "id": "99b7f0f0-70b2-46b4-a9bf-86a5822ca3b1",
+      "name": "Evaluate Idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "acfede9a-f11c-4512-877d-dd6f9a156a17",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "process",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "55f8c7b9-7968-4b29-889f-3d425b3efea7",
+      "name": "Is New Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        60,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $('Validate Event Envelope').item.json;\nconst d = event.data;\nif (!d.alert_type || !d.severity || !d.fingerprint) {\n  throw new Error('alert_type, severity and fingerprint are required');\n}\nreturn [{ json: {\n  event,\n  alert: {\n    ...d,\n    severity: String(d.severity).toLowerCase(),\n    occurrences: Number(d.occurrences ?? 1)\n  }\n} }];"
+      },
+      "id": "239634ab-2e1e-49f5-921d-d4aa27514c1b",
+      "name": "Normalize Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/cooldown/check-and-lock' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Normalize Alert').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ fingerprint: $('Normalize Alert').item.json.alert.fingerprint, severity: $('Normalize Alert').item.json.alert.severity, event_id: $('Normalize Alert').item.json.event.event_id, correlation_id: $('Normalize Alert').item.json.event.correlation_id }) }}"
+      },
+      "id": "375c4129-e9e9-4e8e-8fa7-2af84fcb101a",
+      "name": "Cooldown Guard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const guard = $json;\nconst context = $('Normalize Alert').item.json;\nif (typeof guard.acquired !== 'boolean') throw new Error('Cooldown gateway must return boolean field: acquired');\nreturn [{ json: {\n  ...context,\n  cooldown: guard,\n  decision: guard.acquired ? 'notify' : 'suppress'\n} }];"
+      },
+      "id": "06277fde-70f8-4ab3-afe2-51447999ff8b",
+      "name": "Evaluate Cooldown",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "fe8488b0-b056-4358-86ec-762d28ef4442",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "notify",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1a352c34-a985-4180-b4fe-a2c36d132df0",
+      "name": "Is Cooldown Acquired?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1020,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ALERTING_API_BASE_URL + '/alerts' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Normalize Alert').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: $('Normalize Alert').item.json.event, alert: $('Normalize Alert').item.json.alert, correlation_id: $('Normalize Alert').item.json.event.correlation_id }) }}"
+      },
+      "id": "c49bb9ad-fcd1-4ac6-94cc-bc630a83ca0c",
+      "name": "Create Operational Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/audit' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Event Envelope').item.json.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id, result: 'success', finished_at: $now }) }}"
+      },
+      "id": "97ae6fbd-1e32-4758-a889-6759a17e388c",
+      "name": "Audit Execution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        -80
+      ],
+      "notes": "Registrar sin secretos ni payloads sensibles completos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: false, suppressed: false, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "b18e0461-6e8d-4adc-8e39-61d519183b2e",
+      "name": "Respond Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1740,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: true, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "42f7d361-1009-4fa2-8b6a-aeb530a3c272",
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        300,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/audit' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Event Envelope').item.json.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id, result: 'suppressed', reason: 'cooldown', finished_at: $now }) }}"
+      },
+      "id": "c9834909-a068-4410-8ab9-e33759c8e588",
+      "name": "Audit Cooldown Suppression",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1260,
+        240
+      ],
+      "notes": "Registrar sin secretos ni payloads sensibles completos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: false, suppressed: true, reason: 'cooldown', workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "8f86d253-e602-4d80-a14c-93cd54fee00c",
+      "name": "Respond Suppressed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1500,
+        240
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Event Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Event Envelope": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Guard": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Idempotency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Idempotency": {
+      "main": [
+        [
+          {
+            "node": "Is New Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Event?": {
+      "main": [
+        [
+          {
+            "node": "Normalize Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Alert": {
+      "main": [
+        [
+          {
+            "node": "Cooldown Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cooldown Guard": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Cooldown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Cooldown": {
+      "main": [
+        [
+          {
+            "node": "Is Cooldown Acquired?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Cooldown Acquired?": {
+      "main": [
+        [
+          {
+            "node": "Create Operational Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Audit Cooldown Suppression",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Operational Alert": {
+      "main": [
+        [
+          {
+            "node": "Audit Execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Execution": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Cooldown Suppression": {
+      "main": [
+        [
+          {
+            "node": "Respond Suppressed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "66bf5b48-b5fe-4720-8306-a02ea110dcdb",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "description": "Agrupa y comunica condiciones operativas sin corregir automáticamente pagos, stock, permisos o estados del core."
+}

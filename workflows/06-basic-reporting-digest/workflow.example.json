@@ -1,0 +1,273 @@
+{
+  "name": "Marketplace | WF-06 | Basic Reporting Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "32437b6d-d2c7-4d7c-aa3f-9d98e6f1daaf",
+      "name": "Daily Digest Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -820,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.BACKEND_READ_API_BASE_URL + '/metrics/operations/digest' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "8cba308f-8d5c-4e3f-a982-2f84aa9fc250",
+      "name": "Fetch Backend Read Metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -560,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { backend_metrics: $json } }];"
+      },
+      "id": "fc3804bd-48f7-4c5f-902d-ca812912fa49",
+      "name": "Wrap Backend Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        -160
+      ],
+      "notes": "Preserva el origen de las métricas antes de combinarlas.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.CRM_API_BASE_URL + '/metrics/digest' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "760ac6fd-41da-454c-90df-65ab9994d49f",
+      "name": "Fetch CRM Metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -560,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { crm_metrics: $json } }];"
+      },
+      "id": "2ee71259-b6b0-4394-b700-42cd28d4a372",
+      "name": "Wrap CRM Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        160
+      ],
+      "notes": "Preserva el origen de las métricas antes de combinarlas.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "559e8c5e-c7da-4663-9825-2d566c6736bd",
+      "name": "Merge Metrics",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        -40,
+        0
+      ],
+      "notes": "Combina una respuesta de backend y una respuesta de CRM por posición.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const merged = $json;\nreturn [{ json: {\n  period_end: new Date().toISOString(),\n  sources: {\n    backend: merged.backend_metrics ?? {},\n    crm: merged.crm_metrics ?? {}\n  },\n  note: 'Digest built from authorized read-only APIs. It is not a financial or transactional source of truth.'\n} }];"
+      },
+      "id": "8e50ad32-6f34-4f73-ac38-d35b648486d9",
+      "name": "Build Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NOTIFICATION_API_BASE_URL + '/messages' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $execution.id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ template: 'operations-digest', payload: $json }) }}"
+      },
+      "id": "4d68fb8c-2eba-4c11-b1ff-8a4c9d55db2c",
+      "name": "Send Operational Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily Digest Schedule": {
+      "main": [
+        [
+          {
+            "node": "Fetch Backend Read Metrics",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch CRM Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Backend Read Metrics": {
+      "main": [
+        [
+          {
+            "node": "Wrap Backend Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wrap Backend Metrics": {
+      "main": [
+        [
+          {
+            "node": "Merge Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch CRM Metrics": {
+      "main": [
+        [
+          {
+            "node": "Wrap CRM Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wrap CRM Metrics": {
+      "main": [
+        [
+          {
+            "node": "Merge Metrics",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Metrics": {
+      "main": [
+        [
+          {
+            "node": "Build Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Digest": {
+      "main": [
+        [
+          {
+            "node": "Send Operational Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "36d3d899-96f4-4e5a-b489-81ba14b23f78",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "description": "Construye un digest operativo desde APIs autorizadas de solo lectura."
+}

@@ -1,0 +1,393 @@
+{
+  "name": "Marketplace | WF-02 | Seller Onboarding",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketplace-public/seller-onboarding/v1",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a233b7a7-d5da-4dea-ab59-c46c399fb808",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -900,
+        0
+      ],
+      "notes": "Entrada pública sanitizada. Configurar autenticidad antes de activar.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\nconst required = ['event_id', 'event_type', 'occurred_at', 'schema_version', 'source', 'correlation_id', 'data'];\nconst missing = required.filter((key) => body[key] === undefined || body[key] === null);\nif (missing.length) {\n  throw new Error(`Invalid event envelope. Missing: ${missing.join(', ')}`);\n}\nif (body.schema_version !== '1.0') {\n  throw new Error(`Unsupported schema_version: ${body.schema_version}`);\n}\nreturn [{ json: { ...body, received_at: new Date().toISOString() } }];"
+      },
+      "id": "f66c2b93-fc9c-413a-b760-d54abb31abcb",
+      "name": "Validate Event Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ],
+      "notes": "Valida envelope y schema_version. La autenticidad debe verificarse mediante el mecanismo elegido para el entorno.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/idempotency/check-and-lock' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $json.correlation_id || $json.event?.correlation_id || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $json.event_id, correlation_id: $json.correlation_id }) }}"
+      },
+      "id": "5ee6d863-47e1-4d37-98cd-3c6a162a4534",
+      "name": "Idempotency Guard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -440,
+        0
+      ],
+      "notes": "Contrato conceptual para persistencia durable de idempotencia.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const guard = $json;\nconst event = $('Validate Event Envelope').item.json;\nif (typeof guard.acquired !== 'boolean') {\n  throw new Error('Idempotency gateway must return boolean field: acquired');\n}\nreturn [{ json: {\n  event,\n  guard,\n  decision: guard.acquired ? 'process' : 'duplicate'\n} }];"
+      },
+      "id": "093a5a5b-974b-4e59-a9d8-05e7990a8736",
+      "name": "Evaluate Idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        0
+      ],
+      "notes": "Restaura el contexto del evento y convierte la respuesta del gateway en una decisión explícita.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "95ad78ae-82e0-483d-8c07-16dee65b75aa",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "process",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a86d1494-6c11-4a95-a511-429a1b7a60dd",
+      "name": "Is New Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        60,
+        0
+      ],
+      "notes": "True: procesa. False: responde como duplicado seguro sin repetir efectos externos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $('Validate Event Envelope').item.json;\nconst d = event.data;\nif (!d.seller_id) throw new Error('seller_id is required');\nconst templates = {\n  'seller.created': 'seller-created-welcome',\n  'seller.approved': 'seller-approved',\n  'seller.onboarding.incomplete': 'seller-onboarding-reminder'\n};\nconst template = templates[event.event_type];\nif (!template) throw new Error(`Unsupported event_type: ${event.event_type}`);\nreturn [{ json: {\n  event,\n  action: {\n    seller_id: d.seller_id,\n    template,\n    onboarding_stage: d.onboarding_stage ?? null,\n    missing_requirements: d.missing_requirements ?? []\n  }\n} }];"
+      },
+      "id": "55885d8d-bb2a-4bc5-af5e-cb21a722bfd6",
+      "name": "Build Onboarding Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CRM_API_BASE_URL + '/activities/upsert' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Build Onboarding Action').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_id: $('Build Onboarding Action').item.json.event.event_id, seller_id: $('Build Onboarding Action').item.json.action.seller_id, type: 'ONBOARDING', stage: $('Build Onboarding Action').item.json.action.onboarding_stage, correlation_id: $('Build Onboarding Action').item.json.event.correlation_id }) }}"
+      },
+      "id": "6b5cdb96-d38f-44e6-8ac9-7067aef7f70e",
+      "name": "Create Onboarding Activity",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NOTIFICATION_API_BASE_URL + '/messages' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Build Onboarding Action').item.json.event.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ template: $('Build Onboarding Action').item.json.action.template, seller_id: $('Build Onboarding Action').item.json.action.seller_id, missing_requirements: $('Build Onboarding Action').item.json.action.missing_requirements, correlation_id: $('Build Onboarding Action').item.json.event.correlation_id }) }}"
+      },
+      "id": "2b64a26e-6788-42b9-a563-8562a220a139",
+      "name": "Dispatch Onboarding Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AUTOMATION_GATEWAY_BASE_URL + '/automation/audit' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.AUTOMATION_SERVICE_TOKEN }}"
+            },
+            {
+              "name": "X-Correlation-Id",
+              "value": "={{ $('Validate Event Envelope').item.json.correlation_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id, result: 'success', finished_at: $now }) }}"
+      },
+      "id": "02aafd53-902e-4ccd-a334-2f94c36037d6",
+      "name": "Audit Execution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        0
+      ],
+      "notes": "Registrar sin secretos ni payloads sensibles completos.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: false, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "db3449fe-e47d-45f9-b845-3b4495bb6aae",
+      "name": "Respond Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, duplicate: true, workflow: $workflow.name, event_id: $('Validate Event Envelope').item.json.event_id, correlation_id: $('Validate Event Envelope').item.json.correlation_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cf862a0a-cf39-4ad0-913d-fd5391e5b15e",
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        300,
+        240
+      ],
+      "notes": "Respuesta segura para un event_id ya adquirido o procesado.",
+      "notesInFlow": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Event Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Event Envelope": {
+      "main": [
+        [
+          {
+            "node": "Idempotency Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotency Guard": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Idempotency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Idempotency": {
+      "main": [
+        [
+          {
+            "node": "Is New Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Event?": {
+      "main": [
+        [
+          {
+            "node": "Build Onboarding Action",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Onboarding Action": {
+      "main": [
+        [
+          {
+            "node": "Create Onboarding Activity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Onboarding Activity": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Onboarding Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Onboarding Message": {
+      "main": [
+        [
+          {
+            "node": "Audit Execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Execution": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "bae55fed-0fb3-44ba-b079-5759506103b7",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [],
+  "description": "Orquesta comunicaciones y actividades de onboarding sin aprobar, bloquear ni modificar permisos del vendedor."
+}

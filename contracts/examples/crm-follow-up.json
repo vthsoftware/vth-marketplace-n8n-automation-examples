@@ -1,0 +1,15 @@
+{
+  "event_id": "evt_crm_001",
+  "event_type": "crm.followup.due",
+  "occurred_at": "2026-07-12T18:30:00Z",
+  "schema_version": "1.0",
+  "source": "crm-operational",
+  "tenant_id": null,
+  "correlation_id": "corr_crm_001",
+  "data": {
+    "lead_id": "lead_123",
+    "stage": "QUALIFIED",
+    "priority": "high",
+    "next_action_at": "2026-07-13T12:00:00Z"
+  }
+}
